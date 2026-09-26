@@ -138,6 +138,7 @@ def test_reply(mock_get):
     # O365 replies always carry a quoted-thread HTML structure, so the body
     # is always sent as HTML (plain "\n" would otherwise collapse on render).
     assert reply_msg.body_type == "HTML"
+    assert reply_msg.body == "<p>Thanks</p>"
     reply_msg.send.assert_called_once()
 
 
@@ -154,7 +155,24 @@ def test_reply_html(mock_get):
     assert result.exit_code == 0
     msg.reply.assert_called_once()
     assert reply_msg.body_type == "HTML"
+    assert reply_msg.body == "<p>Thanks</p>"
     reply_msg.send.assert_called_once()
+
+
+@patch("outlook_cli.commands.mail_cmd.get_account")
+def test_reply_preserves_standard_html_fragments(mock_get):
+    account = mock_get.return_value
+    mailbox = account.mailbox.return_value
+    msg = MagicMock()
+    reply_msg = MagicMock()
+    msg.reply.return_value = reply_msg
+    mailbox.get_message.return_value = msg
+
+    body = '<section><p class="intro">Thanks</p></section>'
+    result = runner.invoke(app, ["mail", "reply", "msg-123", "--body", body])
+
+    assert result.exit_code == 0
+    assert reply_msg.body == body
 
 
 @patch("outlook_cli.commands.mail_cmd.get_account")
@@ -174,6 +192,67 @@ def test_reply_all(mock_get):
     # msg.reply(to_all=True).
     msg.reply.assert_called_once_with(to_all=True)
     reply_msg.send.assert_called_once()
+
+
+@patch("outlook_cli.commands.mail_cmd.get_account")
+def test_reply_plain_text_preserves_paragraphs_and_escapes_html(mock_get):
+    account = mock_get.return_value
+    mailbox = account.mailbox.return_value
+    msg = MagicMock()
+    reply_msg = MagicMock()
+    msg.reply.return_value = reply_msg
+    mailbox.get_message.return_value = msg
+
+    result = runner.invoke(app, [
+        "mail", "reply", "msg-123", "--body", "Hello <team>\n\nBest regards,\nA & B",
+    ])
+
+    assert result.exit_code == 0
+    assert reply_msg.body == "<p>Hello &lt;team&gt;</p><p>Best regards,<br>A &amp; B</p>"
+    reply_msg.send.assert_called_once()
+
+
+@patch("outlook_cli.commands.mail_cmd.get_account")
+def test_reply_draft_saves_html_without_sending(mock_get):
+    account = mock_get.return_value
+    mailbox = account.mailbox.return_value
+    msg = MagicMock()
+    msg.sender = "alice@example.com"
+    reply_msg = MagicMock()
+    reply_msg.save_draft.return_value = True
+    msg.reply.return_value = reply_msg
+    mailbox.get_message.return_value = msg
+
+    result = runner.invoke(app, [
+        "mail", "reply", "msg-123", "--body", "<strong>Thanks</strong>",
+        "--reply-all", "--draft",
+    ])
+
+    assert result.exit_code == 0
+    msg.reply.assert_called_once_with(to_all=True)
+    assert reply_msg.body_type == "HTML"
+    assert reply_msg.body == "<strong>Thanks</strong>"
+    reply_msg.save_draft.assert_called_once_with()
+    reply_msg.send.assert_not_called()
+
+
+@patch("outlook_cli.commands.mail_cmd.get_account")
+def test_reply_draft_save_failure_does_not_send(mock_get):
+    account = mock_get.return_value
+    mailbox = account.mailbox.return_value
+    msg = MagicMock()
+    reply_msg = MagicMock()
+    reply_msg.save_draft.return_value = False
+    msg.reply.return_value = reply_msg
+    mailbox.get_message.return_value = msg
+
+    result = runner.invoke(app, [
+        "mail", "reply", "msg-123", "--body", "Thanks", "--draft",
+    ])
+
+    assert result.exit_code != 0
+    reply_msg.save_draft.assert_called_once_with()
+    reply_msg.send.assert_not_called()
 
 
 @patch("outlook_cli.commands.mail_cmd.get_account")

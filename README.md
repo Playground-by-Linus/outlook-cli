@@ -74,10 +74,21 @@ outlook mail send --to bob@company.com --cc carol@company.com --subject "Update"
 outlook mail reply MESSAGE_ID --body "Thanks for the update!"
 outlook mail reply MESSAGE_ID --body "Noted, thanks." --reply-all
 
+# Create an HTML reply draft (does not send); works with --reply-all
+outlook mail reply MESSAGE_ID --body $'Hello,\n\nBest regards,\nLinus' --draft
+outlook mail reply MESSAGE_ID --body "<p>Thanks for the update.</p>" --reply-all --draft
+
 # Mark as read/unread
 outlook mail mark MESSAGE_ID                             # Mark as read (default)
 outlook mail mark MESSAGE_ID --unread                    # Mark as unread
 ```
+
+Reply bodies are always saved or sent as HTML to preserve the original message
+thread. Plain text is safely escaped; blank-line paragraph breaks become
+`<p>` elements and single line breaks become `<br>`. If `--body` already
+contains HTML, its markup is kept unchanged. `--draft` saves the Graph-created
+reply in **Drafts** and never calls the send operation; without it, `reply`
+retains its existing direct-send behaviour.
 
 ### Calendar
 
@@ -115,6 +126,10 @@ outlook mail read aB3x-def4-5678-gh90
 
 # Prompt: "Reply saying I'll handle it today"
 outlook mail reply aB3x-def4-5678-gh90 --body "I'll handle this today."
+
+# Prompt: "Prepare a reply-all draft; don't send it"
+outlook mail reply aB3x-def4-5678-gh90 --reply-all --draft \
+  --body $'Thanks for the update.\n\nI will follow up tomorrow.'
 
 # Prompt: "Mark it as read"
 outlook mail mark aB3x-def4-5678-gh90

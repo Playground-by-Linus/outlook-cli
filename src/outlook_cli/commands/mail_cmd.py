@@ -1,6 +1,8 @@
 """Mail commands: search, read, send, reply, mark."""
 
 from datetime import datetime
+from html import escape
+import re
 from typing import Optional
 
 import typer
@@ -10,6 +12,49 @@ from outlook_cli.auth import get_account
 from outlook_cli.display import console, print_error, print_mail_detail, print_mail_table, print_success
 
 app = typer.Typer(help="Read and send email.")
+
+
+# A body containing a standard HTML element is intentionally treated as HTML.
+# Limiting this to elements Outlook understands avoids mistaking ordinary prose
+# such as "Hello <team>" for markup that should skip escaping.
+_HTML_TAG_RE = re.compile(
+    r"</?(?:a|abbr|address|article|aside|audio|b|bdi|bdo|blockquote|body|br|"
+    r"button|canvas|caption|cite|code|col|data|datalist|dd|del|details|dfn|"
+    r"dialog|div|dl|dt|em|fieldset|figcaption|figure|footer|form|h[1-6]|head|"
+    r"header|hgroup|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|"
+    r"main|mark|menu|meta|meter|nav|ol|optgroup|option|output|p|picture|pre|"
+    r"progress|q|s|samp|script|search|section|select|small|source|span|strong|"
+    r"style|sub|summary|sup|table|tbody|td|template|textarea|tfoot|th|thead|"
+    r"time|title|tr|track|u|ul|var|video|wbr)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _reply_body_as_html(body: str) -> str:
+    """Return a reply body suitable for an Outlook HTML message.
+
+    Reply drafts returned by Microsoft Graph include the quoted conversation.
+    Plain text must therefore be converted to HTML before it is inserted,
+    otherwise Outlook collapses its whitespace. Paragraph breaks become
+    ``<p>`` elements and in-paragraph line breaks become ``<br>``. HTML input
+    is left untouched so callers can control their own markup.
+    """
+    if _HTML_TAG_RE.search(body):
+        return body
+
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    paragraphs: list[list[str]] = [[]]
+    for line in lines:
+        if not line.strip():
+            paragraphs.append([])
+        else:
+            paragraphs[-1].append(escape(line, quote=True))
+
+    # Retain deliberate blank paragraphs, including repeated blank lines.
+    return "".join(
+        f"<p>{'<br>'.join(paragraph) if paragraph else '<br>'}</p>"
+        for paragraph in paragraphs
+    )
 
 
 def _get_message_or_exit(mailbox, message_id: str):
@@ -163,20 +208,32 @@ def reply(
     message_id: str = typer.Argument(..., help="ID of the message to reply to"),
     body: str = typer.Option(..., "--body", help="Reply body text"),
     reply_all: bool = typer.Option(False, "--reply-all", help="Reply to all recipients"),
+    draft: bool = typer.Option(False, "--draft", help="Save the HTML reply in Drafts instead of sending it"),
 ) -> None:
-    """Reply to a message by ID."""
+    """Reply to a message by ID, or save the reply as a draft."""
     account = get_account()
     mailbox = account.mailbox()
 
     msg = _get_message_or_exit(mailbox, message_id)
 
     reply_msg = msg.reply(to_all=reply_all)
-    has_html = '<html' in body.lower() or '<p>' in body.lower() or '<br' in body.lower()
-    # O365 replies always carry a quoted-thread HTML structure, so bare "\n"
-    # newlines collapse when rendered — convert them to <br> unless the
-    # caller already supplied HTML.
-    reply_msg.body = body if has_html else body.replace('\n', '<br>')
+    if reply_msg is None:
+        print_error("Failed to create reply draft.")
+        raise typer.Exit(1)
+
+    # Graph's createReply/createReplyAll returns a reply draft with the
+    # original conversation attached. Set the format before assigning the
+    # body so O365 inserts our content ahead of that quoted thread as HTML.
     reply_msg.body_type = 'HTML'
+    reply_msg.body = _reply_body_as_html(body)
+
+    if draft:
+        if reply_msg.save_draft():
+            target = "all recipients" if reply_all else str(msg.sender)
+            print_success(f"HTML reply draft saved for {target}.")
+            return
+        print_error("Failed to save reply draft.")
+        raise typer.Exit(1)
 
     if reply_msg.send():
         target = "all recipients" if reply_all else str(msg.sender)
